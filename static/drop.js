@@ -7,7 +7,7 @@ const canvas = $('canvas');
 const ctx = canvas.getContext('2d');
 const form = $('settings');
 const state = {samples: [], sample: null, photo: null, settings: null, measurement: null,
-  archive: null, mode: null, first: null, pointer: null, probe: null, hide: false};
+  archive: null, mode: null, first: null, pointer: null, probe: null, hide: false, suggested: true};
 let inspectionSequence = 0;
 let sampleSequence = 0;
 
@@ -136,9 +136,22 @@ function draw() {
     }
     for (const side of sides) {
       const marks = settings.marks[side];
-      if (!marks) continue;
-      line(marks, colors[side], 3);
-      for (const point of marks) dot(point, colors[side]);
+      if (marks) {
+        line(marks, colors[side], 3);
+        for (const point of marks) dot(point, colors[side]);
+      }
+      const tangent = settings.tangents?.[side];
+      if (tangent) {
+        line([...tangent.support, tangent.end], colors[side], 3);
+        for (const point of tangent.support) dot(point, colors[side], 2.5);
+        line([tangent.anchor, tangent.end], colors[side], 1, [2, 3]);
+        dot(tangent.anchor, colors[side], 2.5);
+      }
+      const suggestion = state.suggested ? result?.suggestions?.[side] : null;
+      if (suggestion) {
+        line([...suggestion.support, suggestion.end], colors[side], 1.5, [5, 4]);
+        dot(suggestion.anchor, '#ffffff', 3);
+      }
     }
   }
   if (state.first) {
@@ -152,6 +165,16 @@ function draw() {
     const [x, y] = state.probe.point;
     line([[x - 6, y], [x + 6, y]], '#ffffff');
     line([[x, y - 6], [x, y + 6]], '#ffffff');
+  }
+  const support = state.probe?.measurement?.support;
+  if (support) {
+    for (const [x, y] of support) {
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
   }
 }
 
@@ -196,13 +219,22 @@ function renderShape(result) {
 
 function angleDescription(value) { return value == null ? '—' : value.toFixed(2) + '°'; }
 
+function sourceLabel(reading) {
+  if (!reading) return '—';
+  if (reading.source === 'tangent') {
+    if (reading.angle == null) return 'tangent, withheld';
+    return 'tangent · ' + reading.support_count + ' edge points';
+  }
+  return 'hand marks';
+}
+
 function renderAngles(result) {
   $('rows').replaceChildren(...sides.map(side => {
     const reading = result?.angles[side];
     const row = document.createElement('tr');
     row.dataset.side = side;
     for (const value of [side, angleDescription(reading?.angle),
-      reading?.contact.join(', ') || '—', reading?.rim.join(', ') || '—']) {
+      reading?.contact.join(', ') || '—', reading?.rim.join(', ') || '—', sourceLabel(reading)]) {
       row.insertCell().textContent = value;
     }
     const cell = row.insertCell();
@@ -211,16 +243,101 @@ function renderAngles(result) {
       clear.textContent = 'Clear ' + side;
       clear.onclick = action(async () => {
         state.settings.marks[side] = null;
+        if (state.settings.tangents) delete state.settings.tangents[side];
         state.probe = null;
         await refresh();
       });
       cell.append(clear);
+    }
+    if (reading?.withheld) {
+      const why = document.createElement('small');
+      why.textContent = reading.withheld;
+      cell.append(why);
     }
     row.classList.toggle('active', state.probe?.measurement?.side === side);
     return row;
   }));
   const footprint = result?.summary.footprint_mm;
   $('footprint').textContent = 'Contact footprint ' + (footprint == null ? '—' : footprint + ' mm');
+}
+
+function renderSuggestions(result) {
+  const archive = state.archive;
+  const settings = archive?.settings || state.settings;
+  const suggestions = result?.suggestions || {};
+  const notes = result?.suggestion_notes || {};
+  $('useSuggestions').disabled = Boolean(archive) || !sides.some(side => suggestions[side]);
+  $('useSuggestions').hidden = Boolean(archive);
+  $('suggestionRows').replaceChildren(...sides.map(side => {
+    const suggestion = suggestions[side];
+    const adopted = settings.tangents?.[side];
+    const row = document.createElement('div');
+    row.className = 'suggestion-row' + (adopted ? ' adopted' : '');
+    const name = document.createElement('span');
+    name.className = 'side';
+    name.textContent = side;
+    const angle = document.createElement('span');
+    angle.className = 'angle';
+    angle.textContent = suggestion ? angleDescription(suggestion.angle) : '—';
+    const detail = document.createElement('small');
+    if (suggestion) {
+      detail.textContent = `${suggestion.support.length} edge points · ±${suggestion.uncertainty_deg}° · `
+        + `starts ${suggestion.start_height_px} px above surface`;
+    } else {
+      detail.textContent = notes[side] || 'No reliable tangent on this side.';
+    }
+    const cell = document.createElement('span');
+    if (suggestion && !archive) {
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.textContent = adopted ? 'Adopted' : 'Use';
+      use.disabled = Boolean(adopted);
+      use.onclick = action(async () => {
+        state.settings.marks[side] = null;
+        state.settings.tangents = {...(state.settings.tangents || {}), [side]: {
+          angle: suggestion.angle, anchor: suggestion.anchor, end: suggestion.end,
+          support: suggestion.support, uncertainty_deg: suggestion.uncertainty_deg}};
+        state.probe = null;
+        await refresh();
+      });
+      cell.append(use);
+    }
+    row.append(name, angle, detail, cell);
+    return row;
+  }));
+  const missing = sides.filter(side => !suggestions[side]).map(side => notes[side]).filter(Boolean);
+  $('suggestionNote').textContent = missing.length ? [...new Set(missing)].join(' ') : '';
+}
+
+function renderSupport(result) {
+  const measurement = state.probe?.measurement;
+  if (!measurement) {
+    $('supportSummary').textContent = 'Click a fitting edge point on the photo to see the points that support that side.';
+    return;
+  }
+  const target = document.createElement('div');
+  const reading = result?.angles[measurement.side];
+  if (measurement.role === 'edge') {
+    target.textContent = `${measurement.side} edge point ${measurement.pixel.join(', ')} supports the `
+      + `${angleDescription(measurement.angle)} line from ${measurement.support.length} source points: `
+      + measurement.support.map(point => point.join(', ')).join(' · ');
+  } else if (measurement.role === 'contact') {
+    target.textContent = `${measurement.side} contact is extrapolated from the visible edge; `
+      + `it is not one of the ${measurement.support.length} fitted source points.`;
+  } else {
+    target.textContent = `${measurement.side} ${measurement.role} ends the adopted tangent and is not `
+      + 'a measured edge point.';
+  }
+  const children = [target];
+  if (reading?.source === 'tangent' && measurement.role === 'edge') {
+    const now = reading.support_now.length;
+    const note = document.createElement('small');
+    note.textContent = now
+      ? `At the current cutoff ${now} edge point${now === 1 ? '' : 's'} would still be offered on this side.`
+      : 'At the current cutoff this side no longer has enough edge support.';
+    children.push(note);
+  }
+  $('supportSummary').replaceChildren(...children);
 }
 
 function viewerStatus() {
@@ -237,7 +354,12 @@ function viewerStatus() {
   const {point, rgb, brightness, measurement, height_mm} = state.probe;
   const parts = ['Pixel ' + point.join(', '), 'RGB ' + rgb.join('/'), 'luma ' + brightness];
   if (height_mm != null) parts.push(height_mm + ' mm above surface');
-  if (measurement) parts.push(measurement.side + ' ' + measurement.role + ' · ' + angleDescription(measurement.angle));
+  if (measurement) {
+    parts.push(measurement.side + ' ' + measurement.role + ' · ' + angleDescription(measurement.angle)
+      + (measurement.role === 'edge'
+        ? ' · ' + measurement.support.length + ' supporting points'
+        : ' · extrapolated, not a seen edge point'));
+  }
   return parts.join(' · ');
 }
 
@@ -258,6 +380,8 @@ function render() {
   $('rightMark').disabled = !settings.baseline;
   $('original').textContent = state.hide ? 'Show marks' : 'Hide marks';
   $('original').setAttribute('aria-pressed', String(state.hide));
+  $('suggestToggle').setAttribute('aria-pressed', String(state.suggested));
+  $('suggestToggle').disabled = Boolean(state.archive);
   $('setupDetails').textContent = ['Region ' + settings.box.join(', '),
     result?.surface ? 'Surface ' + result.surface.tilt_degrees + '°' : 'Surface unmarked'].join(' · ');
   const source = '/drop' + base() + '/source.png?download=1';
@@ -275,6 +399,8 @@ function render() {
   }
   $('viewerStatus').textContent = viewerStatus();
   renderAngles(result);
+  renderSuggestions(result);
+  renderSupport(result);
   renderShape(result);
   draw();
 }
@@ -313,7 +439,11 @@ async function finishMode(point) {
   else if (mode === 'baseline') {
     state.settings.baseline = [first, point].sort((a, b) => a[0] - b[0]);
     state.settings.marks = {left: null, right: null};
-  } else state.settings.marks[mode] = [first, point];
+    state.settings.tangents = null;
+  } else {
+    state.settings.marks[mode] = [first, point];
+    if (state.settings.tangents) delete state.settings.tangents[mode];
+  }
   Object.assign(state, {mode: null, first: null, pointer: null, probe: null});
   await refresh();
 }
@@ -341,6 +471,11 @@ $('crop').onclick = () => startMode('crop');
 $('surface').onclick = () => startMode('baseline');
 $('leftMark').onclick = () => startMode('left');
 $('rightMark').onclick = () => startMode('right');
+$('suggestToggle').onclick = () => {
+  state.suggested = !state.suggested;
+  $('suggestToggle').setAttribute('aria-pressed', String(state.suggested));
+  draw();
+};
 $('original').onclick = () => { state.hide = !state.hide; draw(); $('original').textContent = state.hide ? 'Show marks' : 'Hide marks'; $('original').setAttribute('aria-pressed', String(state.hide)); };
 form.onsubmit = action(async event => {
   event.preventDefault();
@@ -365,6 +500,20 @@ $('saveReport').onclick = action(async () => {
   await openReport(response.report.id);
 });
 $('reportList').onchange = action(event => openReport(event.target.value));
+$('useSuggestions').onclick = action(async () => {
+  const suggestions = state.measurement?.suggestions || {};
+  const adopted = {};
+  for (const side of sides) {
+    const suggestion = suggestions[side];
+    state.settings.marks[side] = null;
+    if (!suggestion) continue;
+    adopted[side] = {angle: suggestion.angle, anchor: suggestion.anchor, end: suggestion.end,
+      support: suggestion.support, uncertainty_deg: suggestion.uncertainty_deg};
+  }
+  state.settings.tangents = adopted;
+  state.probe = null;
+  await refresh();
+});
 $('live').onclick = action(() => openReport(''));
 canvas.onmousemove = event => {
   if (state.first) { state.pointer = sourcePoint(event); draw(); }
@@ -380,6 +529,7 @@ canvas.onclick = action(async event => {
       state.probe = reading;
       $('viewerStatus').textContent = viewerStatus();
       renderAngles(state.archive || state.measurement);
+      renderSupport(state.archive || state.measurement);
       draw();
     }
   }

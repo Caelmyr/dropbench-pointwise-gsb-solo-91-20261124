@@ -7,6 +7,7 @@ import numpy as np
 
 from .frame import luma
 from .model import SIDES
+from . import tangent
 
 
 class Surface:
@@ -99,7 +100,9 @@ def manual_angle(marks, side, surface):
 
 def measure(rgb, settings):
     response = {"settings": settings, "surface": None, "shape": None,
-                "angles": dict.fromkeys(SIDES), "summary": {"count": 0, "footprint_mm": None}}
+                "angles": dict.fromkeys(SIDES), "suggestions": dict.fromkeys(SIDES),
+                "suggestion_notes": dict.fromkeys(SIDES),
+                "summary": {"count": 0, "footprint_mm": None}}
     if not settings["baseline"]:
         return response
     surface = Surface(settings["baseline"], settings["span_mm"])
@@ -110,6 +113,14 @@ def measure(rgb, settings):
     if mask is not None:
         response["shape"] = shape_record(mask, settings["box"][:2], surface)
     angles = {side: manual_angle(settings["marks"][side], side, surface) for side in SIDES}
+    suggestions, notes, measured = tangent.measure(mask, settings["box"][:2], surface,
+                                                   (rgb.shape[1], rgb.shape[0]),
+                                                   settings.get("tangents") or {})
+    response["suggestions"] = suggestions
+    response["suggestion_notes"] = notes
+    for side in SIDES:
+        if measured[side] is not None:
+            angles[side] = measured[side]
     response["angles"] = angles
     contacts = [row["contact"] for row in angles.values() if row is not None and row["angle"] is not None]
     response["summary"]["count"] = len(contacts)
@@ -123,6 +134,9 @@ def measure(rgb, settings):
 def probe_measurement(position, settings, surface):
     hits = []
     for side in SIDES:
+        tangent_row = (settings.get("tangents") or {}).get(side)
+        if tangent_row is not None:
+            hits.extend(probe_tangent(position, side, tangent_row))
         marks = settings["marks"][side]
         if marks is None:
             continue
@@ -130,8 +144,26 @@ def probe_measurement(position, settings, surface):
         for role, marker in zip(("contact", "rim"), marks):
             distance = float(np.linalg.norm(np.subtract(marker, position)))
             if distance <= 6:
-                hits.append((distance, {"side": side, "role": role, "pixel": marker, "angle": score["angle"]}))
-    return min(hits, key=lambda hit: hit[0])[1] if hits else None
+                hits.append((distance, 1, {"side": side, "role": role, "pixel": marker,
+                                           "seen": True, "angle": score["angle"],
+                                           "support": None, "uncertainty_deg": None,
+                                           "extrapolated": False, "source": "marks"}))
+    return min(hits, key=lambda hit: (hit[0], hit[1]))[2] if hits else None
+
+
+def probe_tangent(position, side, tangent_row):
+    support = tangent_row["support"]
+    detail = {"side": side, "angle": tangent_row["angle"], "support": support,
+              "uncertainty_deg": tangent_row["uncertainty_deg"]}
+    nearest = min(support, key=lambda edge: float(np.linalg.norm(np.subtract(edge, position))))
+    hits = [(float(np.linalg.norm(np.subtract(nearest, position))), 0,
+             {**detail, "role": "edge", "pixel": nearest, "seen": True,
+              "extrapolated": False, "source": "tangent"})]
+    for role, marker in (("contact", tangent_row["anchor"]), ("rim", tangent_row["end"])):
+        distance = float(np.linalg.norm(np.subtract(marker, position)))
+        hits.append((distance, 2, {**detail, "role": role, "pixel": marker, "seen": False,
+                                   "extrapolated": True, "source": "tangent"}))
+    return [hit for hit in hits if hit[0] <= 6]
 
 
 def probe(rgb, settings, position):

@@ -34,7 +34,7 @@
       <section class="work">
         <div class="toolbar">
           <div><label class="visually-hidden" for="sampleList">Open sample</label><select id="sampleList"></select><small id="photoInfo"></small></div>
-          <div class="actions"><button id="crop">Set region</button><button id="original" aria-pressed="false">Hide marks</button></div>
+          <div class="actions"><button id="crop">Set region</button><button id="suggestToggle" aria-pressed="true">Suggestions</button><button id="original" aria-pressed="false">Hide marks</button></div>
         </div>
         <div class="stage"><canvas id="canvas" aria-label="Original droplet photograph and measurement marks"></canvas></div>
         <div class="status-bar"><span id="viewerStatus" aria-live="polite">Click the photo to inspect a source pixel.</span><a id="sourceLink" download>Source PNG ↓</a></div>
@@ -42,11 +42,16 @@
           <h2>Apparent contact angles</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th scope="col">Side</th><th scope="col">Angle</th><th scope="col">Contact pixel</th><th scope="col">Rim pixel</th><th scope="col"><span class="visually-hidden">Clear</span></th></tr></thead>
+              <thead><tr><th scope="col">Side</th><th scope="col">Angle</th><th scope="col">Contact pixel</th><th scope="col">Edge pixel</th><th scope="col">Based on</th><th scope="col"><span class="visually-hidden">Clear</span></th></tr></thead>
               <tbody id="rows"></tbody>
             </table>
           </div>
           <p class="footnote" id="footprint"></p>
+          <div class="suggestions">
+            <div class="section-head"><h3>Suggested tangents</h3><button type="button" id="useSuggestions">Use suggestions</button></div>
+            <div id="suggestionRows"></div>
+            <p class="footnote" id="suggestionNote"></p>
+          </div>
         </div>
       </section>
       <aside class="controls">
@@ -63,6 +68,10 @@
               <div class="actions update"><button class="primary">Update silhouette</button><button type="button" id="saveSetup">Save setup</button></div>
             </fieldset>
           </form>
+        </section>
+        <section>
+          <h2>Edge support</h2>
+          <div id="supportSummary" class="footnote">Click a fitting edge point on the photo to see the points that support that side.</div>
         </section>
         <section>
           <h2>Visible silhouette</h2>

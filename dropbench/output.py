@@ -13,10 +13,13 @@ MARK = {"left": "#ffbb7b", "right": "#75eed1"}
 def table(report):
     buffer = StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["side", "angle_deg", "contact_x", "contact_y", "edge_x", "edge_y"])
+    writer.writerow(["side", "angle_deg", "contact_x", "contact_y", "edge_x", "edge_y",
+                     "source", "support_count", "support_visible", "uncertainty_deg"])
     for side, angle in report["angles"].items():
         if angle is not None:
-            writer.writerow([side, angle["angle"], *angle["contact"], *angle["rim"]])
+            writer.writerow([side, angle["angle"], *angle["contact"], *angle["rim"],
+                             angle.get("source", "marks"), angle.get("support_count", ""),
+                             angle.get("support_observed", ""), angle.get("uncertainty_deg", "")])
     writer.writerow([])
     writer.writerow(["footprint_mm", report["summary"]["footprint_mm"]])
     if report["shape"]:
@@ -51,13 +54,27 @@ def overlay(source, report):
         for mark in marks:
             cross(pen, mark, "#fff4af")
     for side, angle in report["angles"].items():
-        if angle is not None:
+        if angle is None:
+            continue
+        if angle.get("source") == "tangent":
+            if angle["angle"] is None:
+                continue
+            color = MARK[side]
+            dots = [tuple(edge) for edge in angle["support"]]
+            pen.line([*dots, tuple(angle["rim"])], fill=color, width=3)
+            for mark in dots:
+                pen.ellipse((mark[0] - 2, mark[1] - 2, mark[0] + 2, mark[1] + 2), fill=color)
+            pen.line([tuple(angle["contact"]), tuple(angle["rim"])], fill=color, width=1)
+            cross(pen, angle["contact"], "#ffffff")
+            x, y = angle["rim"]
+            pen.text((x + 8, y - 6), f"{angle['angle']:.2f}°", fill=color,
+                     stroke_width=1, stroke_fill="#13242f")
+        elif angle["angle"] is not None:
             color = MARK[side]
             pen.line([tuple(angle["contact"]), tuple(angle["rim"])], fill=color, width=3)
             for mark in (angle["contact"], angle["rim"]):
                 cross(pen, mark, color)
-            if angle["angle"] is not None:
-                x, y = angle["rim"]
-                pen.text((x + 8, y - 6), f"{angle['angle']:.2f}°", fill=color,
-                         stroke_width=1, stroke_fill="#13242f")
+            x, y = angle["rim"]
+            pen.text((x + 8, y - 6), f"{angle['angle']:.2f}°", fill=color,
+                     stroke_width=1, stroke_fill="#13242f")
     return encode(photo)

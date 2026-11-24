@@ -93,3 +93,14 @@ h1 { font-family: "Instrument Sans", "Segoe UI", sans-serif; font-weight: 600; f
 .downloads { display: flex; justify-content: space-between; gap: 5px; flex-wrap: wrap; }
 tr[data-side="left"] td:first-child { border-left: 3px solid #d07c3a; }
 tr[data-side="right"] td:first-child { border-left: 3px solid #269674; }
+.suggestions { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.suggestions h3 { font: 600 14px/1.2 "Instrument Sans","Segoe UI",sans-serif; letter-spacing: -.01em; margin: 0; }
+.suggestion-row { display: grid; grid-template-columns: 46px 84px 1fr auto; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
+.suggestion-row:last-child { border-bottom: 0; }
+.suggestion-row .side { font-weight: 600; }
+.suggestion-row .angle { font-variant-numeric: tabular-nums; }
+.suggestion-row small { color: var(--muted); line-height: 1.35; }
+.suggestion-row button { padding: 3px 8px; min-height: auto; }
+.suggestion-row.adopted { background: #eef8f5; }
+#supportSummary { line-height: 1.5; }
+#supportSummary ul { margin: 6px 0 0; padding-left: 18px; }
