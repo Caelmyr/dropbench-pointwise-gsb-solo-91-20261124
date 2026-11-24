@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DropBench · Contact angle workbench</title>
+  <link rel="stylesheet" href="/static/drop.css">
+  <script src="/static/drop.js" defer></script>
+</head>
+<body>
+  <header class="mast">
+    <a class="brand" href="/"><i aria-hidden="true"></i>Drop<span>Bench</span></a>
+    <nav aria-label="Workspaces"><a href="/prepare">Photo preparation ↗</a></nav>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Contact angle workbench</h1>
+      <div class="actions"><button id="demo">Open synthetic sample</button><button class="primary" id="add">Import side photo</button></div>
+    </div>
+    <div class="notice" id="notice" role="status" hidden></div>
+    <dialog id="importDialog">
+      <form id="importForm">
+        <h2>Import side photo</h2>
+        <label>Sample name<input name="title" maxlength="120" placeholder="Optional"></label>
+        <label>PNG or JPEG<input name="photo" type="file" accept="image/png,image/jpeg" required></label>
+        <div class="actions"><button type="button" id="cancelImport">Cancel</button><button class="primary">Import photo</button></div>
+      </form>
+    </dialog>
+    <section class="empty" id="empty">
+      <h2>Open a droplet side photo</h2>
+      <p>Use a backlit droplet on a solid surface with a reference span visible in the same plane.</p>
+    </section>
+    <div class="desk" id="desk" hidden>
+      <section class="work">
+        <div class="toolbar">
+          <div><label class="visually-hidden" for="sampleList">Open sample</label><select id="sampleList"></select><small id="photoInfo"></small></div>
+          <div class="actions"><button id="crop">Set region</button><button id="original" aria-pressed="false">Hide marks</button></div>
+        </div>
+        <div class="stage"><canvas id="canvas" aria-label="Original droplet photograph and measurement marks"></canvas></div>
+        <div class="status-bar"><span id="viewerStatus" aria-live="polite">Click the photo to inspect a source pixel.</span><a id="sourceLink" download>Source PNG ↓</a></div>
+        <div class="results">
+          <h2>Apparent contact angles</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th scope="col">Side</th><th scope="col">Angle</th><th scope="col">Contact pixel</th><th scope="col">Rim pixel</th><th scope="col"><span class="visually-hidden">Clear</span></th></tr></thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <p class="footnote" id="footprint"></p>
+        </div>
+      </section>
+      <aside class="controls">
+        <section>
+          <h2>Surface and scale</h2>
+          <form id="settings">
+            <fieldset id="inputs">
+              <div class="pair">
+                <label>Silhouette cutoff<input type="number" name="threshold" min="1" max="254" required></label>
+                <label>Reference span (mm)<input type="number" name="span_mm" min="0.01" max="10000" step="any" required></label>
+              </div>
+              <div class="actions"><button type="button" id="surface">Mark surface</button><button type="button" id="leftMark">Mark left angle</button><button type="button" id="rightMark">Mark right angle</button></div>
+              <p id="setupDetails" class="footnote"></p>
+              <div class="actions update"><button class="primary">Update silhouette</button><button type="button" id="saveSetup">Save setup</button></div>
+            </fieldset>
+          </form>
+        </section>
+        <section>
+          <h2>Visible silhouette</h2>
+          <div id="shapeMetrics" class="metrics"></div>
+          <p class="footnote" id="shapeNotes"></p>
+          <div id="profile" aria-label="Widths by height above the surface"></div>
+        </section>
+        <section>
+          <h2>Saved inspections</h2>
+          <div class="archive-actions"><button id="saveReport" class="primary">Save inspection</button><button id="live" hidden>Back to live sample</button></div>
+          <label class="visually-hidden" for="reportList">Saved inspections</label><select id="reportList"></select>
+          <div class="downloads" id="downloads" hidden><a id="reportCsv" download>Angles and profile CSV ↓</a><a id="reportImage" download>Marked PNG ↓</a></div>
+        </section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>
