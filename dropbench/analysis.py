@@ -44,19 +44,90 @@ def silhouette(rgb, settings, surface):
     return mask, reflected
 
 
-def sample_bands(along, height, scale):
-    ceiling = float(height.max())
+BRIDGE_PX = 2  # Bright specks up to this wide are bridged, not treated as silhouette edges.
+
+
+def scanline_grid(mask, offset, surface, ceiling):
+    """Resample the silhouette onto scanlines parallel to the surface line."""
+    left, top = offset
+    rows, columns = mask.shape
+    corners = np.array([[left, top], [left + columns, top],
+                        [left, top + rows], [left + columns, top + rows]], dtype=np.float64)
+    along_corners, _ = surface.local(corners)
+    first = float(np.floor(along_corners.min())) - 1
+    across = np.arange(first, float(np.ceil(along_corners.max())) + 1) + 0.5
+    # Integer heights stay clear of the reflection cutoff that blanks heights below 1 px.
+    heights = np.arange(1.0, ceiling + 1)
+    along_grid, height_grid = np.meshgrid(across, heights)
+    map_x = (surface.origin[0] + along_grid * surface.along[0]
+             + height_grid * surface.up[0] - left).astype(np.float32)
+    map_y = (surface.origin[1] + along_grid * surface.along[1]
+             + height_grid * surface.up[1] - top).astype(np.float32)
+    dark = cv2.remap(mask, map_x, map_y, cv2.INTER_NEAREST,
+                     borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    inside = cv2.remap(np.ones_like(mask), map_x, map_y, cv2.INTER_NEAREST,
+                       borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return dark, inside, across, heights
+
+
+def measure_line(dark, inside):
+    """Longest dark run on one scanline after bridging specks, plus crop clipping."""
+    hits = np.flatnonzero(dark)
+    if not hits.size:
+        return None
+    bridged = dark.copy()
+    for low, high in zip(hits[:-1], hits[1:]):
+        if 1 <= high - low - 1 <= BRIDGE_PX:
+            bridged[low + 1:high] = 1
+    turns = np.diff(bridged.astype(np.int8), prepend=0, append=0)
+    starts = np.flatnonzero(turns == 1)
+    ends = np.flatnonzero(turns == -1) - 1
+    best = int(np.argmax(ends - starts))
+    left, right = int(starts[best]), int(ends[best])
+    clipped = (left == 0 or not inside[left - 1]
+               or right == dark.size - 1 or not inside[right + 1])
+    return left, right, bool(clipped)
+
+
+def surface_point(surface, along, height):
+    point = surface.origin + along * surface.along + height * surface.up
+    return [round(float(point[0]), 1), round(float(point[1]), 1)]
+
+
+def sample_bands(mask, offset, surface, ceiling):
+    dark, inside, across, heights = scanline_grid(mask, offset, surface, ceiling)
+    scale = surface.mm_per_px
+    measured = [measure_line(dark[row], inside[row]) for row in range(len(heights))]
+    widths = [None if line is None else line[1] - line[0] for line in measured]
+    # A true waist spans several scanlines; a bright speck spoils only one or two.
+    # Score each line by the widest of itself and its neighbours so isolated
+    # speck damage cannot make a line look narrower than it really is.
+    supported = []
+    for row in range(len(widths)):
+        neighbours = [widths[near] for near in (row - 1, row, row + 1)
+                      if 0 <= near < len(widths) and widths[near] is not None]
+        supported.append(max(neighbours) if neighbours else None)
     edges = np.linspace(0, ceiling + 0.01, 13)
-    assigned = np.searchsorted(edges[1:], height, side="right")
     samples = []
     for index, low in enumerate(edges[:-1]):
-        measured = along[assigned == index]
-        if measured.size:
-            spread = float(np.ptp(measured))
-            samples.append({"height_mm": round((low + edges[index + 1]) * scale / 2, 3),
-                            "width_mm": round(spread * scale, 3),
-                            "left_mm": round(float(measured.min()) * scale, 3),
-                            "right_mm": round(float(measured.max()) * scale, 3)})
+        high = edges[index + 1]
+        candidates = []
+        for row in np.flatnonzero((heights >= low) & (heights < high)):
+            if measured[row] is not None:
+                left, right, clipped = measured[row]
+                candidates.append((supported[row], clipped, row, left, right))
+        if not candidates:
+            continue
+        honest = [candidate for candidate in candidates if not candidate[1]]
+        _, clipped, row, left, right = min(honest or candidates, key=lambda c: c[0])
+        height = float(heights[row])
+        samples.append({"height_mm": round(height * scale, 3),
+                        "width_mm": round((right - left) * scale, 3),
+                        "left_mm": round(float(across[left]) * scale, 3),
+                        "right_mm": round(float(across[right]) * scale, 3),
+                        "clipped": clipped,
+                        "line": [surface_point(surface, float(across[left]), height),
+                                 surface_point(surface, float(across[right]), height)]})
     return samples
 
 
@@ -75,6 +146,9 @@ def shape_record(mask, offset, surface):
     cap_height = float(height.max()) * scale
     start, finish = float(along.min()), float(along.max())
     apex_along, _ = surface.local(apex)
+    profile = sample_bands(mask, offset, surface, float(height.max()))
+    honest = [band for band in profile if not band["clipped"]]
+    narrowest = min(honest, key=lambda band: band["width_mm"], default=None)
     return {
         "outline": outline, "center": center.round(2).tolist(), "apex": apex.tolist(),
         "area_pixels": int(len(positions)), "area_mm2": round(len(positions) * scale ** 2, 3),
@@ -82,7 +156,9 @@ def shape_record(mask, offset, surface):
         "aspect_ratio": round(cap_height / width, 3) if width else None,
         "apex_offset_mm": round((apex_along - (start + finish) / 2) * scale, 3),
         "cut_by_crop": bool(mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any()),
-        "width_profile": sample_bands(along, height, scale),
+        "narrowest_mm": narrowest["width_mm"] if narrowest else None,
+        "narrowest_height_mm": narrowest["height_mm"] if narrowest else None,
+        "width_profile": profile,
     }
 
 

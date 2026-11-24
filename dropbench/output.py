@@ -20,12 +20,14 @@ def table(report):
     writer.writerow([])
     writer.writerow(["footprint_mm", report["summary"]["footprint_mm"]])
     if report["shape"]:
-        for field in ("area_pixels", "area_mm2", "height_mm", "width_mm", "aspect_ratio", "apex_offset_mm"):
-            writer.writerow([field, report["shape"][field]])
+        for field in ("area_pixels", "area_mm2", "height_mm", "width_mm", "aspect_ratio",
+                      "apex_offset_mm", "narrowest_mm", "narrowest_height_mm"):
+            writer.writerow([field, report["shape"].get(field)])
         writer.writerow([])
-        writer.writerow(["height_mm", "width_mm", "left_mm", "right_mm"])
+        writer.writerow(["height_mm", "width_mm", "left_mm", "right_mm", "clipped"])
         for band in report["shape"]["width_profile"]:
-            writer.writerow([band[k] for k in ("height_mm", "width_mm", "left_mm", "right_mm")])
+            writer.writerow([band[k] for k in ("height_mm", "width_mm", "left_mm", "right_mm")]
+                            + [band.get("clipped", "")])
     return buffer.getvalue()
 
 

@@ -87,9 +87,13 @@ h1 { font-family: "Instrument Sans", "Segoe UI", sans-serif; font-weight: 600; f
 .metrics { grid-template-columns: repeat(3, 1fr); gap: 11px 6px; }
 .metrics strong { font-size: 17px; }
 #profile { display: grid; gap: 3px; margin-top: 10px; }
-#profile div { display: grid; grid-template-columns: 55px 1fr; align-items: center; gap: 7px; }
+#profile div { display: grid; grid-template-columns: 55px 1fr; align-items: center; gap: 7px; cursor: pointer; }
 #profile div > span:first-child { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--muted); }
 #profile div > span:last-child { display: block; height: 7px; background: #3f8f9b; border-radius: 3px; }
+#profile div.clipped > span:last-child { background: repeating-linear-gradient(135deg, #3f8f9b 0 4px, #b7cdd2 4px 8px); }
+#profile div.narrowest > span:last-child { background: #d07c3a; }
+#profile div.active > span:first-child { color: var(--ink); font-weight: 700; }
+#profile div.active > span:last-child { outline: 2px solid #f15bb5; outline-offset: 1px; }
 .downloads { display: flex; justify-content: space-between; gap: 5px; flex-wrap: wrap; }
 tr[data-side="left"] td:first-child { border-left: 3px solid #d07c3a; }
 tr[data-side="right"] td:first-child { border-left: 3px solid #269674; }

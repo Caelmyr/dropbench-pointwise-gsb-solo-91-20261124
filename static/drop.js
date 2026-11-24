@@ -7,7 +7,7 @@ const canvas = $('canvas');
 const ctx = canvas.getContext('2d');
 const form = $('settings');
 const state = {samples: [], sample: null, photo: null, settings: null, measurement: null,
-  archive: null, mode: null, first: null, pointer: null, probe: null, hide: false};
+  archive: null, mode: null, first: null, pointer: null, probe: null, hide: false, bandLine: null};
 let inspectionSequence = 0;
 let sampleSequence = 0;
 
@@ -59,7 +59,7 @@ async function openSample(id) {
   if (current !== sampleSequence) return;
   Object.assign(state, {
     sample: record, photo, settings: structuredClone(record.settings), archive: null,
-    measurement: null, mode: null, first: null, pointer: null, probe: null,
+    measurement: null, mode: null, first: null, pointer: null, probe: null, bandLine: null,
   });
   canvas.width = photo.naturalWidth;
   canvas.height = photo.naturalHeight;
@@ -88,6 +88,7 @@ async function refresh() {
   const result = await request(base() + '/inspect', 'POST', {settings: state.settings});
   if (current !== inspectionSequence || state.archive) return;
   state.measurement = result;
+  state.bandLine = null;
   render();
 }
 
@@ -153,6 +154,12 @@ function draw() {
     line([[x - 6, y], [x + 6, y]], '#ffffff');
     line([[x, y - 6], [x, y + 6]], '#ffffff');
   }
+  if (state.bandLine) {
+    const [from, to] = state.bandLine;
+    line([from, to], '#f15bb5', 2.5);
+    dot(from, '#f15bb5', 3.5);
+    dot(to, '#f15bb5', 3.5);
+  }
 }
 
 function metric(label, value) {
@@ -170,24 +177,42 @@ function renderShape(result) {
   $('shapeMetrics').replaceChildren(...(shape ? [
     metric('Height', shape.height_mm + ' mm'),
     metric('Max width', shape.width_mm + ' mm'),
+    metric('Narrowest', shape.narrowest_mm == null ? '—' : shape.narrowest_mm + ' mm'),
     metric('Area', shape.area_mm2 + ' mm²'),
     metric('Aspect', shape.aspect_ratio ?? '—'),
     metric('Apex shift', shape.apex_offset_mm + ' mm'),
   ] : []));
+  const profile = [...(shape?.width_profile || [])].reverse();
+  const clipped = profile.filter(band => band.clipped).length;
   const notes = [];
   if (shape?.cut_by_crop) notes.push('Silhouette touches the region edge.');
+  if (clipped) notes.push(clipped + (clipped > 1 ? ' bands are' : ' band is') +
+    ' cut by the region edge: visible width only, excluded from the narrowest.');
   if (result?.surface) notes.push(result.surface.dark_below_pixels + ' dark pixels below surface omitted.');
   if (!shape) notes.push('Mark the surface and choose a cutoff to measure the visible silhouette.');
   $('shapeNotes').textContent = notes.join(' ');
-  const profile = [...(shape?.width_profile || [])].reverse();
   const widest = Math.max(1e-6, ...profile.map(band => band.width_mm));
+  const honest = profile.filter(band => !band.clipped);
+  const narrowest = honest.length ? Math.min(...honest.map(band => band.width_mm)) : null;
   $('profile').replaceChildren(...profile.map(band => {
     const row = document.createElement('div');
     const label = document.createElement('span');
     const bar = document.createElement('span');
     label.textContent = band.height_mm.toFixed(2) + ' mm';
     bar.style.width = (band.width_mm / widest * 100) + '%';
-    row.title = band.width_mm + ' mm wide';
+    row.classList.toggle('clipped', Boolean(band.clipped));
+    row.classList.toggle('narrowest', !band.clipped && band.width_mm === narrowest);
+    row.classList.toggle('active', Boolean(band.line) && state.bandLine === band.line);
+    row.title = band.clipped
+      ? band.width_mm + ' mm visible · cut by the region edge, excluded from the narrowest'
+      : band.width_mm + ' mm wide';
+    if (band.line) {
+      row.title += ' · click to see the measured line on the photo';
+      row.onclick = () => {
+        state.bandLine = state.bandLine === band.line ? null : band.line;
+        render();
+      };
+    }
     row.setAttribute('aria-label', label.textContent + ' high, ' + row.title);
     row.append(label, bar);
     return row;
@@ -322,7 +347,7 @@ async function openReport(id) {
   const current = ++inspectionSequence;
   const archive = id ? await request(base() + '/reports/' + id) : null;
   if (current !== inspectionSequence) return;
-  Object.assign(state, {archive, mode: null, first: null, pointer: null, probe: null});
+  Object.assign(state, {archive, mode: null, first: null, pointer: null, probe: null, bandLine: null});
   render();
 }
 
