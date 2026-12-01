@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from .frame import luma
-from .model import SIDES
+from .model import EDGE_TOLERANCE, SIDES, check_foot_geometry
 
 
 class Surface:
@@ -27,12 +27,21 @@ class Surface:
         return (x - self.origin[0]) * self.up[0] + (y - self.origin[1]) * self.up[1]
 
 
-def silhouette(rgb, settings, surface):
+def silhouette_mask(rgb, settings, surface):
+    """Binary mask of dark pixels above the surface, before component selection."""
     left, top, right, bottom = settings["box"]
     relative_y, relative_x = np.ogrid[:bottom - top, :right - left]
     height = surface.grid_height(relative_x + left, relative_y + top)
     dark = luma(rgb[top:bottom, left:right]) < settings["threshold"]
-    visible = np.ascontiguousarray(dark & (height > 0.5), dtype=np.uint8)
+    return np.ascontiguousarray(dark & (height > 0.5), dtype=np.uint8), (left, top)
+
+
+def silhouette(rgb, settings, surface):
+    visible, (left, top) = silhouette_mask(rgb, settings, surface)
+    right, bottom = settings["box"][2], settings["box"][3]
+    relative_y, relative_x = np.ogrid[:bottom - top, :right - left]
+    height = surface.grid_height(relative_x + left, relative_y + top)
+    dark = luma(rgb[top:bottom, left:right]) < settings["threshold"]
     count, labels, stats, _ = cv2.connectedComponentsWithStats(visible, connectivity=8)
     reflected = int(np.count_nonzero(dark & (height < -0.5)))
     if count == 1:
@@ -97,9 +106,75 @@ def manual_angle(marks, side, surface):
             if rise > 0 else None}
 
 
+def foot_edge_reason(rgb, settings, surface, marks, side):
+    """Confirm the contact is the outer liquid edge of its own side.
+
+    A dark band sitting under the middle of the droplet (e.g. the black edge of
+    a thickened base or its reflection) is not a foot: the dominant silhouette
+    still extends outward past such a contact, so it is rejected.
+    """
+    contact, _ = marks
+    visible, (left, top) = silhouette_mask(rgb, settings, surface)
+    height, width = visible.shape
+    x, y = contact
+    if not (left <= x < left + width and top <= y < top + height):
+        return f"{side} contact is outside the analysis region; widen the region before saving."
+    radius = max(2, int(round(EDGE_TOLERANCE)))
+    x0, x1 = max(left, x - radius), min(left + width, x + radius + 1)
+    y0, y1 = max(top, y - radius), min(top + height, y + radius + 1)
+    if not visible[y0 - top:y1 - top, x0 - left:x1 - left].any():
+        return f"{side} contact does not touch the dark silhouette above the surface, so it is not a liquid edge."
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(visible, connectivity=8)
+    if count == 1:
+        return f"{side} contact does not touch a connected droplet silhouette above the surface."
+    dominant = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    body = (labels == dominant).astype(np.uint8)
+    if not body[y0 - top:y1 - top, x0 - left:x1 - left].any():
+        return (f"{side} contact only meets a detached dark patch, not the droplet edge; "
+                "the dark band under the droplet middle is not a foot.")
+    # Look outward from the contact along the surface. A genuine side foot is
+    # the silhouette's outermost point there: beyond it (in a thin band that
+    # still hugs the surface) no droplet pixels exist. A contact buried under
+    # the middle of the droplet has body pixels extending outward past it.
+    outward = -surface.along if side == "left" else surface.along
+    band_lo, band_hi = EDGE_TOLERANCE, EDGE_TOLERANCE * 3
+    offset_x, offset_y = np.meshgrid(np.arange(left, left + width) - contact[0],
+                                     np.arange(top, top + height) - contact[1])
+    reach = offset_x * outward[0] + offset_y * outward[1]
+    sideways = np.abs(offset_x * surface.along[1] - offset_y * surface.along[0])
+    outside = (reach >= band_lo) & (reach <= band_hi) & (sideways <= EDGE_TOLERANCE)
+    if bool(np.any(body & outside.astype(np.uint8))):
+        return (f"{side} contact has droplet body further outward along the surface; "
+                "a point under the middle of the droplet is not a foot.")
+    return None
+
+
+def angle_checks(rgb, settings, surface):
+    """Validate every hand-marked side against the adopted surface line.
+
+    Returns ``(checks, supported)``: a reason per failing side and the sides
+    that can support an archived angle. Original points are never moved; failed
+    marks stay in the settings record but are excluded from reported angles.
+    """
+    checks = dict.fromkeys(SIDES)
+    supported = []
+    for side in SIDES:
+        marks = settings["marks"][side]
+        if marks is None:
+            continue
+        reason = check_foot_geometry(marks, side, settings["baseline"])
+        if reason is None and rgb is not None:
+            reason = foot_edge_reason(rgb, settings, surface, marks, side)
+        checks[side] = reason
+        if reason is None:
+            supported.append(side)
+    return checks, supported
+
+
 def measure(rgb, settings):
     response = {"settings": settings, "surface": None, "shape": None,
-                "angles": dict.fromkeys(SIDES), "summary": {"count": 0, "footprint_mm": None}}
+                "angles": dict.fromkeys(SIDES), "angle_checks": dict.fromkeys(SIDES),
+                "summary": {"count": 0, "footprint_mm": None}}
     if not settings["baseline"]:
         return response
     surface = Surface(settings["baseline"], settings["span_mm"])
@@ -109,9 +184,16 @@ def measure(rgb, settings):
                            "dark_below_pixels": reflected}
     if mask is not None:
         response["shape"] = shape_record(mask, settings["box"][:2], surface)
+    checks, supported = angle_checks(rgb, settings, surface)
+    response["angle_checks"] = checks
     angles = {side: manual_angle(settings["marks"][side], side, surface) for side in SIDES}
+    for side, reason in checks.items():
+        # Keep the hand reading available for rework, but never report it as a
+        # supported angle of the adopted calibration.
+        if reason is not None:
+            angles[side] = None
     response["angles"] = angles
-    contacts = [row["contact"] for row in angles.values() if row is not None and row["angle"] is not None]
+    contacts = [manual_angle(settings["marks"][side], side, surface)["contact"] for side in supported]
     response["summary"]["count"] = len(contacts)
     if len(contacts) == 2:
         along, _ = surface.local(contacts)

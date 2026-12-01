@@ -8,6 +8,13 @@ from image_lab.validation import Invalid
 MAX_UPLOAD = 14 * 1024 * 1024
 MAX_PIXELS = 4_000_000
 SIDES = ("left", "right")
+SCALAR_FIELDS = ("box", "threshold", "span_mm")
+# A contact mark is accepted as a droplet foot only within this distance of
+# the adopted surface line. Two pixels is the agreed shop-floor tolerance.
+FOOT_LINE_TOLERANCE = 2.0
+# How far an inward dark neighbour may sit from the contact while the contact
+# itself is still treated as the outer edge of the silhouette.
+EDGE_TOLERANCE = 3.0
 
 
 def document(value):
@@ -81,3 +88,41 @@ def settings(record, overrides):
         "span_mm": number(merged["span_mm"], "Distance between marks", 0.01, 10000),
         "marks": marks,
     }
+
+
+def same_marks(left, right):
+    """Compare two hand-marked angle pairs; ``None`` means the side is empty."""
+    if left is None or right is None:
+        return left is None and right is None
+    return left == right
+
+
+def line_distance(position, baseline):
+    """Perpendicular distance in original-photo pixels from a point to the surface line."""
+    (x0, y0), (x1, y1) = baseline
+    denominator = dist(*baseline)
+    return abs((y1 - y0) * position[0] - (x1 - x0) * position[1] + x1 * y0 - y1 * x0) / denominator
+
+
+def check_foot_geometry(marks, side, baseline):
+    """Pixel-independent foot rules: stay on the surface line, rim above it.
+
+    Returns ``None`` when the original contact point can be a foot, otherwise a
+    short reason. Whether the contact really is that side's liquid edge is a
+    pixel question answered separately by ``analysis.foot_edge_reason``. The
+    original photo points are never moved; a failing mark is parked in the
+    handover tray instead of being silently corrected or deleted.
+    """
+    contact, rim = marks
+    distance = line_distance(contact, baseline)
+    if distance > FOOT_LINE_TOLERANCE:
+        return (f"{side} contact is {distance:.1f} px from the surface line; "
+                f"a foot must be within {FOOT_LINE_TOLERANCE:g} px and the original point cannot be moved.")
+    (x0, y0), (x1, y1) = baseline
+    along_x, along_y = x1 - x0, y1 - y0
+    length = dist(*baseline)
+    up_x, up_y = along_y / length, -along_x / length
+    delta_x, delta_y = rim[0] - contact[0], rim[1] - contact[1]
+    if delta_x * up_x + delta_y * up_y <= 0:
+        return f"{side} rim must sit above the surface line."
+    return None

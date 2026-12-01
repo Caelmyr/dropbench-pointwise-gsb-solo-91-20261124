@@ -140,6 +140,7 @@ function draw() {
       line(marks, colors[side], 3);
       for (const point of marks) dot(point, colors[side]);
     }
+    drawPending();
   }
   if (state.first) {
     dot(state.first, '#fffbf2');
@@ -196,6 +197,17 @@ function renderShape(result) {
 
 function angleDescription(value) { return value == null ? '—' : value.toFixed(2) + '°'; }
 
+function checkNote(side, result) {
+  const reason = result?.angle_checks?.[side];
+  if (reason) return reason;
+  if (state.archive) return null;
+  const marks = state.settings.marks[side];
+  if (marks && state.sample?.pending?.some(item => item.kind === 'mark' && item.side === side)) {
+    return 'Parked manuscript — see Handover.';
+  }
+  return null;
+}
+
 function renderAngles(result) {
   $('rows').replaceChildren(...sides.map(side => {
     const reading = result?.angles[side];
@@ -204,6 +216,16 @@ function renderAngles(result) {
     for (const value of [side, angleDescription(reading?.angle),
       reading?.contact.join(', ') || '—', reading?.rim.join(', ') || '—']) {
       row.insertCell().textContent = value;
+    }
+    const note = checkNote(side, result);
+    if (note) {
+      const cell = row.insertCell();
+      const flag = document.createElement('span');
+      flag.className = 'check-flag';
+      flag.textContent = note;
+      cell.append(flag);
+    } else {
+      row.insertCell();
     }
     const cell = row.insertCell();
     if (reading && !state.archive) {
@@ -220,7 +242,7 @@ function renderAngles(result) {
     return row;
   }));
   const footprint = result?.summary.footprint_mm;
-  $('footprint').textContent = 'Contact footprint ' + (footprint == null ? '—' : footprint + ' mm');
+  $('footprint').textContent = 'Contact footprint ' + (footprint == null ? '— (needs both supported sides)' : footprint + ' mm');
 }
 
 function viewerStatus() {
@@ -239,6 +261,87 @@ function viewerStatus() {
   if (height_mm != null) parts.push(height_mm + ' mm above surface');
   if (measurement) parts.push(measurement.side + ' ' + measurement.role + ' · ' + angleDescription(measurement.angle));
   return parts.join(' · ');
+}
+
+function pendingMarks() {
+  return (state.sample?.pending || []).filter(item => item.kind === 'mark' && item.marks);
+}
+
+function renderHandover() {
+  const panel = $('handoverPanel');
+  const handover = state.sample?.handover;
+  const pending = state.sample?.pending || [];
+  if (!pending.length && !handover) {
+    panel.hidden = true;
+    $('handoverEmpty').hidden = false;
+    return;
+  }
+  $('handoverEmpty').hidden = true;
+  panel.hidden = false;
+  const parts = [];
+  if (handover) {
+    parts.push('Revision ' + handover.revision + ' saved ' + new Date(handover.created).toLocaleString() + '.');
+    parts.push(handover.pending_count + ' manuscript(s) still need attention.');
+  }
+  $('handoverSummary').textContent = parts.join(' ');
+  $('handoverAdopted').replaceChildren(...(handover?.adopted || []).map(text => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }));
+  $('pendingList').replaceChildren(...pending.map((entry, index) => {
+    const card = document.createElement('div');
+    card.className = 'pending-card';
+    const title = document.createElement('strong');
+    title.textContent = entry.kind === 'baseline' ? 'Alternative surface line'
+      : entry.kind === 'field' ? 'Conflicting ' + entry.field
+      : entry.side + ' angle manuscript';
+    const reason = document.createElement('p');
+    reason.className = 'footnote';
+    reason.textContent = entry.reason;
+    card.append(title, reason);
+    if (entry.kind === 'mark' && entry.marks && !state.archive) {
+      const restore = document.createElement('button');
+      restore.type = 'button';
+      restore.textContent = 'Load points for re-marking';
+      restore.onclick = action(async () => {
+        // Load the original points back into the live draft without saving:
+        // the inspector adjusts them and saves through the normal handover.
+        state.settings.marks[entry.side] = structuredClone(entry.marks);
+        state.probe = null;
+        await refresh();
+      });
+      card.append(restore);
+    }
+    if (entry.kind === 'baseline' && entry.baseline && !state.archive) {
+      const restore = document.createElement('button');
+      restore.type = 'button';
+      restore.textContent = 'Load this surface line';
+      restore.onclick = action(async () => {
+        state.settings.baseline = structuredClone(entry.baseline);
+        if (entry.span_mm != null) state.settings.span_mm = entry.span_mm;
+        state.settings.marks = {left: null, right: null};
+        await refresh();
+      });
+      card.append(restore);
+    }
+    return card;
+  }));
+}
+
+function drawPending() {
+  if (state.archive) return;
+  for (const entry of pendingMarks()) {
+    const color = colors[entry.side] || '#ffffff';
+    line(entry.marks, color, 2, [5, 4]);
+    for (const point of entry.marks) {
+      ctx.beginPath();
+      ctx.arc(...point, 5, 0, Math.PI * 2);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+  }
 }
 
 function render() {
@@ -276,6 +379,7 @@ function render() {
   $('viewerStatus').textContent = viewerStatus();
   renderAngles(result);
   renderShape(result);
+  renderHandover();
   draw();
 }
 
@@ -351,16 +455,32 @@ form.onsubmit = action(async event => {
 $('saveSetup').onclick = action(async () => {
   if (!form.reportValidity()) return;
   inputs();
-  state.sample = await request(base() + '/settings', 'PUT',
-    {settings: state.settings, revision: state.sample.revision});
-  state.settings = structuredClone(state.sample.settings);
-  state.probe = null;
-  await refresh();
+  const draft = structuredClone(state.settings);
+  try {
+    state.sample = await request(base() + '/settings', 'PUT',
+      {settings: state.settings, revision: state.sample.revision});
+    state.settings = structuredClone(state.sample.settings);
+    state.probe = null;
+    await refresh();
+  } catch (error) {
+    // Keep both manuscripts: the local draft stays on screen so the inspector
+    // can reopen the sample and re-save instead of redrawing from memory.
+    state.settings = draft;
+    throw error;
+  }
 });
 $('saveReport').onclick = action(async () => {
   if (!form.reportValidity()) return;
   inputs();
-  const response = await request(base() + '/reports', 'POST', {settings: state.settings, revision: state.sample.revision});
+  const draft = structuredClone(state.settings);
+  let response;
+  try {
+    response = await request(base() + '/reports', 'POST',
+      {settings: state.settings, revision: state.sample.revision});
+  } catch (error) {
+    state.settings = draft;
+    throw error;
+  }
   state.sample = response.sample;
   await openReport(response.report.id);
 });
